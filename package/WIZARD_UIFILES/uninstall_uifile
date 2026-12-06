@@ -1,0 +1,13 @@
+[
+  {
+    "step_title": "Uninstall Open Container Manager",
+    "items": [
+      {
+        "desc": "Images, containers, volumes, Swarm state and daemon.json are kept, so reinstalling this package, or Container Manager, can use them again."
+      },
+      {
+        "desc": "Before uninstalling, stop the package and run over SSH as an administrator:<br><b>sudo /var/packages/OpenContainerManager/target/bin/ocm unregister</b>"
+      }
+    ]
+  }
+]

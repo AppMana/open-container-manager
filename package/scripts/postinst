@@ -1,0 +1,7 @@
+#!/bin/sh
+# Runs as the package user. Root-side setup is "ocm register".
+mkdir -p "${SYNOPKG_PKGVAR:-/var/packages/OpenContainerManager/var}/log"
+if [ -n "${SYNOPKG_TEMP_LOGFILE:-}" ] && [ ! -f /etc/systemd/system/pkg-OpenContainerManager-dockerd.service ]; then
+    echo "Next step: as an administrator, run over SSH: sudo /var/packages/OpenContainerManager/target/bin/ocm register" >> "$SYNOPKG_TEMP_LOGFILE"
+fi
+exit 0

@@ -1,0 +1,12 @@
+{
+  "group": "administrators",
+  "log-driver": "local",
+  "log-opts": {
+    "max-size": "20m",
+    "max-file": "5"
+  },
+  "ip-forward-no-drop": true,
+  "features": {
+    "containerd-snapshotter": false
+  }
+}

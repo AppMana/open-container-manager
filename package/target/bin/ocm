@@ -1,0 +1,288 @@
+#!/bin/sh
+# Administrator tool for the OpenContainerManager package.
+#
+#   ocm register      install and enable the Docker Engine service (run as root,
+#                     once after every install or upgrade; idempotent)
+#   ocm unregister    disable and remove the service (run before uninstalling)
+#   ocm status        versions, service state, data root, Swarm and log drivers
+#   ocm prestart      run by the service before dockerd starts (root)
+#   ocm migrate-logs  rewrite containers that use Synology's "db" log driver
+set -eu
+
+PKG=OpenContainerManager
+PKG_DIR=${OCM_PKG_DIR:-/var/packages/$PKG}
+TARGET=$PKG_DIR/target
+ETC=$PKG_DIR/etc
+CONFIG=$ETC/daemon.json
+UNIT=pkg-$PKG-dockerd.service
+UNIT_SRC=$TARGET/share/systemd/$UNIT
+UNIT_DIR=${OCM_UNIT_DIR:-/etc/systemd/system}
+RUN_DIR=/run/opencontainermanager
+ENV_FILE=$RUN_DIR/dockerd.env
+LEGACY_PACKAGES="ContainerManager Docker"
+DEFAULT_LOG_OPTS='{"max-size":"20m","max-file":"5"}'
+PATH=$TARGET/usr/bin:/usr/syno/bin:/usr/syno/sbin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+export PATH
+
+# Kernel modules for bridge, macvlan and Swarm (overlay/VXLAN and the IPVS
+# routing mesh). Loaded only when the module file exists.
+MODULES="llc stp bridge br_netfilter veth macvlan 8021q xt_addrtype xt_conntrack xt_nat xt_tcpudp xt_multiport xt_mark iptable_mangle ip_vs ip_vs_rr xt_ipvs udp_tunnel ip6_udp_tunnel vxlan xt_u32"
+
+die() {
+    echo "ocm: $*" >&2
+    exit 1
+}
+
+require_root() {
+    [ "$(id -u)" = 0 ] || die "run as root: sudo $0 $1"
+}
+
+require_jq() {
+    command -v jq >/dev/null 2>&1 || die "jq is required (DSM ships it as /bin/jq)"
+}
+
+# Print the first existing Container Manager (or legacy Docker) dockerd.json.
+legacy_config() {
+    for f in /var/packages/ContainerManager/etc/dockerd.json \
+             /volume*/@appconf/ContainerManager/dockerd.json \
+             /var/packages/Docker/etc/dockerd.json \
+             /volume*/@appconf/Docker/dockerd.json; do
+        if [ -r "$f" ] && jq -e 'type == "object"' "$f" >/dev/null 2>&1; then
+            echo "$f"
+            return 0
+        fi
+    done
+    return 1
+}
+
+# The data root Container Manager used, so images, volumes and Swarm state
+# carry over. Falls back to @docker on the volume holding this package.
+detect_data_root() {
+    for link in /var/packages/ContainerManager/var/docker /var/packages/Docker/var/docker; do
+        if [ -d "$link" ]; then
+            readlink -f "$link"
+            return 0
+        fi
+    done
+    if [ -n "${1:-}" ]; then
+        root=$(jq -r '.["data-root"] // empty' "$1")
+        if [ -n "$root" ] && [ -d "$root" ]; then
+            readlink -f "$root"
+            return 0
+        fi
+    fi
+    for dir in /volume*/@docker; do
+        if [ -d "$dir" ]; then
+            echo "$dir"
+            return 0
+        fi
+    done
+    volume=$(readlink -f "$TARGET" | cut -d/ -f2)
+    case "$volume" in
+        volume[0-9]*) echo "/$volume/@docker" ;;
+        *) echo /var/lib/docker ;;
+    esac
+}
+
+# daemon.json from Container Manager's settings, with the parts upstream
+# dockerd cannot use replaced: Synology's "db" log driver becomes "local"
+# with rotation, the external containerd socket is dropped (dockerd runs its
+# own containerd under the data root) and the data root is made absolute.
+write_config() {
+    legacy=$(legacy_config || true)
+    data_root=$(detect_data_root "$legacy")
+    if [ -n "$legacy" ]; then
+        echo "importing settings from $legacy"
+        base=$legacy
+    else
+        base=$TARGET/share/defaults/daemon.json
+    fi
+    mkdir -p "$ETC"
+    jq --arg root "$data_root" --argjson opts "$DEFAULT_LOG_OPTS" '
+        del(.containerd)
+        | if (.["log-driver"] // "db") == "db"
+          then .["log-driver"] = "local" | .["log-opts"] = $opts
+          else . end
+        | .["data-root"] = $root
+        | .group //= "administrators"
+        | .["ip-forward-no-drop"] //= true
+        | .features //= {}
+        | .features["containerd-snapshotter"] //= false
+    ' "$base" > "$CONFIG.tmp"
+    mv "$CONFIG.tmp" "$CONFIG"
+    chmod 644 "$CONFIG"
+    echo "wrote $CONFIG (data-root $data_root)"
+}
+
+legacy_running() {
+    for p in $LEGACY_PACKAGES; do
+        if systemctl is-active --quiet "pkg-$p-dockerd.service" 2>/dev/null; then
+            echo "$p"
+            return 0
+        fi
+    done
+    return 1
+}
+
+# Container Manager's stop script leaves some /usr/local/bin links behind.
+remove_legacy_links() {
+    for link in /usr/local/bin/*; do
+        [ -L "$link" ] || continue
+        case "$(readlink "$link")" in
+            /var/packages/ContainerManager/*|/var/packages/Docker/*)
+                rm -f "$link"
+                echo "removed stale link $link"
+                ;;
+        esac
+    done
+}
+
+cmd_register() {
+    require_root register
+    require_jq
+    [ -f "$PKG_DIR/INFO" ] || die "$PKG is not installed"
+    [ -f "$UNIT_SRC" ] || die "missing $UNIT_SRC"
+    if running=$(legacy_running); then
+        die "$running is still running its Docker daemon; stop or uninstall it first"
+    fi
+    remove_legacy_links
+    if [ -f "$CONFIG" ]; then
+        echo "keeping $CONFIG"
+    else
+        write_config
+    fi
+    dockerd --validate --config-file "$CONFIG" >/dev/null || die "$CONFIG is not valid for dockerd $(dockerd --version)"
+    install -d -m 755 "$UNIT_DIR"
+    install -m 644 "$UNIT_SRC" "$UNIT_DIR/$UNIT.tmp"
+    mv "$UNIT_DIR/$UNIT.tmp" "$UNIT_DIR/$UNIT"
+    systemctl daemon-reload
+    systemctl enable "$UNIT"
+    systemctl daemon-reload
+    sync
+    echo "registered $UNIT"
+    echo "start the package with: synopkg start $PKG (or from Package Center)"
+}
+
+cmd_unregister() {
+    require_root unregister
+    if systemctl is-active --quiet "$UNIT"; then
+        die "$UNIT is running; stop the package first: synopkg stop $PKG"
+    fi
+    if [ -f "$UNIT_DIR/$UNIT" ]; then
+        systemctl disable "$UNIT" || true
+        rm -f "$UNIT_DIR/$UNIT"
+        rm -rf "$UNIT_DIR/$UNIT.d"
+        systemctl daemon-reload
+    fi
+    sync
+    echo "unregistered $UNIT; images, containers, volumes and $CONFIG are kept"
+}
+
+load_modules() {
+    found=""
+    for m in $MODULES; do
+        [ -f "/lib/modules/$m.ko" ] && found="$found $m.ko"
+    done
+    if command -v iptablestool >/dev/null 2>&1; then
+        KERNEL_MODULES_CORE="" KERNEL_MODULES_COMMON="" KERNEL_MODULES_NAT="" IPV6_MODULES=""
+        if [ -r /usr/syno/etc.defaults/iptables_modules_list ]; then
+            # shellcheck disable=SC1091
+            . /usr/syno/etc.defaults/iptables_modules_list
+        fi
+        # shellcheck disable=SC2086
+        iptablestool --insmod "$PKG" $KERNEL_MODULES_CORE $KERNEL_MODULES_COMMON \
+            $KERNEL_MODULES_NAT $IPV6_MODULES $found || echo "ocm: iptablestool could not load every module" >&2
+    elif command -v modprobe >/dev/null 2>&1; then
+        for m in $MODULES; do
+            modprobe -q "$m" 2>/dev/null || true
+        done
+    fi
+}
+
+# Upstream dockerd has no "db" log driver; a container that still names it
+# would fail to start. Point those containers at the configured driver.
+cmd_migrate_logs() {
+    require_root migrate-logs
+    require_jq
+    if systemctl is-active --quiet "$UNIT" 2>/dev/null && [ "${OCM_IN_PRESTART:-}" != 1 ]; then
+        die "stop the package first: synopkg stop $PKG"
+    fi
+    data_root=$(jq -r '.["data-root"] // "/var/lib/docker"' "$CONFIG")
+    driver=$(jq -r '.["log-driver"] // "json-file"' "$CONFIG")
+    opts=$(jq -c '.["log-opts"] // {}' "$CONFIG")
+    [ "$driver" = db ] && die "$CONFIG still selects the db log driver"
+    n=0
+    for f in "$data_root"/containers/*/hostconfig.json; do
+        [ -f "$f" ] || continue
+        jq -e '.LogConfig.Type == "db"' "$f" >/dev/null 2>&1 || continue
+        cp -p "$f" "$f.db-log-driver"
+        jq -c --arg t "$driver" --argjson c "$opts" '.LogConfig = {Type: $t, Config: $c}' "$f" > "$f.tmp"
+        chmod --reference="$f" "$f.tmp" 2>/dev/null || chmod 600 "$f.tmp"
+        mv "$f.tmp" "$f"
+        n=$((n + 1))
+        echo "container $(basename "$(dirname "$f")"): log driver db -> $driver"
+    done
+    echo "$n container(s) migrated from the db log driver"
+}
+
+cmd_prestart() {
+    require_root prestart
+    require_jq
+    [ -f "$CONFIG" ] || die "missing $CONFIG; run: sudo $0 register"
+    data_root=$(jq -r '.["data-root"] // "/var/lib/docker"' "$CONFIG")
+    if [ ! -d "$data_root" ]; then
+        mkdir -p "$data_root"
+        chmod 710 "$data_root"
+    fi
+    load_modules
+    mkdir -p "$RUN_DIR"
+    : > "$ENV_FILE.tmp"
+    # DSM kernels ship no iptable_raw. Docker 28+ uses the raw table only to
+    # drop direct access to container addresses from outside the host.
+    if ! iptables -t raw -S >/dev/null 2>&1; then
+        echo "DOCKER_INSECURE_NO_IPTABLES_RAW=1" >> "$ENV_FILE.tmp"
+    fi
+    mv "$ENV_FILE.tmp" "$ENV_FILE"
+    # Container Manager sets this too; the DSM firewall may leave FORWARD at DROP.
+    iptables -P FORWARD ACCEPT 2>/dev/null || true
+    OCM_IN_PRESTART=1 cmd_migrate_logs
+}
+
+cmd_status() {
+    echo "package:     $(sed -n 's/^version="\(.*\)"$/\1/p' "$PKG_DIR/INFO" 2>/dev/null)"
+    echo "dockerd:     $(dockerd --version)"
+    echo "containerd:  $(containerd --version)"
+    echo "runc:        $(runc --version | head -n 1)"
+    echo "compose:     $("$TARGET/lib/docker/cli-plugins/docker-compose" version --short 2>/dev/null)"
+    echo "buildx:      $("$TARGET/lib/docker/cli-plugins/docker-buildx" version 2>/dev/null)"
+    if [ ! -f "$UNIT_DIR/$UNIT" ]; then
+        echo "service:     not registered (run: sudo $0 register)"
+    elif ! cmp -s "$UNIT_SRC" "$UNIT_DIR/$UNIT"; then
+        echo "service:     registered from an older package (run: sudo $0 register)"
+    else
+        echo "service:     $(systemctl is-active "$UNIT" 2>/dev/null || true)"
+    fi
+    [ -f "$CONFIG" ] && echo "config:      $CONFIG" && jq . "$CONFIG"
+    if docker info >/dev/null 2>&1; then
+        docker info --format 'data root:   {{.DockerRootDir}}
+storage:     {{.Driver}}
+log driver:  {{.LoggingDriver}}
+swarm:       {{.Swarm.LocalNodeState}}'
+        echo "containers without a restart policy (not started at boot):"
+        docker ps -aq | while read -r id; do
+            docker inspect --format '{{if not (index .Config.Labels "com.docker.swarm.task.id")}}{{if eq .HostConfig.RestartPolicy.Name "no" ""}}  {{.Name}}{{end}}{{end}}' "$id"
+        done | sed '/^$/d'
+    fi
+}
+
+case "${1:-}" in
+    register) cmd_register ;;
+    unregister) cmd_unregister ;;
+    prestart) cmd_prestart ;;
+    migrate-logs) cmd_migrate_logs ;;
+    status) cmd_status ;;
+    *)
+        sed -n '2,9s/^# \{0,1\}//p' "$0"
+        exit 2
+        ;;
+esac

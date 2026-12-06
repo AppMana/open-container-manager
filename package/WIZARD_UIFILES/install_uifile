@@ -1,0 +1,16 @@
+[
+  {
+    "step_title": "Open Container Manager",
+    "items": [
+      {
+        "desc": "This package runs the upstream Docker Engine in place of Synology Container Manager. Installing it uninstalls Container Manager (and the legacy Docker package) without deleting images, containers, volumes or Swarm state: the Docker data root is reused."
+      },
+      {
+        "desc": "Container Manager's web interface is removed. Use the docker and docker compose commands over SSH, or a web UI that runs as a container."
+      },
+      {
+        "desc": "After installation, run this once over SSH as an administrator, then start the package:<br><b>sudo /var/packages/OpenContainerManager/target/bin/ocm register</b>"
+      }
+    ]
+  }
+]

@@ -1,0 +1,13 @@
+[
+  {
+    "step_title": "Open Container Manager upgrade",
+    "items": [
+      {
+        "desc": "Running containers are stopped while the Docker Engine is replaced. Containers with a restart policy and Swarm services start again with the new engine."
+      },
+      {
+        "desc": "After the upgrade, run this over SSH as an administrator (it is safe to run every time):<br><b>sudo /var/packages/OpenContainerManager/target/bin/ocm register</b>"
+      }
+    ]
+  }
+]

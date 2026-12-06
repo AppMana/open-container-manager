@@ -1,0 +1,7 @@
+#!/bin/sh
+# Images, containers, volumes and Swarm state stay in the data root, and
+# daemon.json stays in the package's etc directory, across uninstall.
+if [ "${SYNOPKG_PKG_STATUS:-}" != UPGRADE ] && [ -f /etc/systemd/system/pkg-OpenContainerManager-dockerd.service ] && [ -n "${SYNOPKG_TEMP_LOGFILE:-}" ]; then
+    echo "After uninstalling, remove the service as an administrator: sudo systemctl disable pkg-OpenContainerManager-dockerd.service; sudo rm /etc/systemd/system/pkg-OpenContainerManager-dockerd.service" >> "$SYNOPKG_TEMP_LOGFILE"
+fi
+exit 0

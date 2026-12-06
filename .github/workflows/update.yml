@@ -1,0 +1,28 @@
+name: update upstream versions
+on:
+  schedule:
+    - cron: "17 6 * * 1"
+  workflow_dispatch:
+permissions:
+  contents: write
+  pull-requests: write
+jobs:
+  update:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: update versions.env
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ./update-versions.sh
+          git diff --quiet versions.env && exit 0
+          . ./versions.env
+          branch="update/${DOCKER_VERSION}-${PACKAGE_REVISION}"
+          git ls-remote --exit-code origin "refs/heads/$branch" && exit 0
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch -c "$branch"
+          git commit -am "Docker ${DOCKER_VERSION}, Compose ${COMPOSE_VERSION}, Buildx ${BUILDX_VERSION}"
+          git push origin "$branch"
+          gh pr create --fill --base main --head "$branch"

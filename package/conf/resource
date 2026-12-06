@@ -1,0 +1,32 @@
+{
+  "port-config": {
+    "protocol-file": "app/OpenContainerManager.sc"
+  },
+  "usr-local-linker": {
+    "bin": [
+      "usr/bin/docker",
+      "usr/bin/docker-compose",
+      "usr/bin/dockerd",
+      "usr/bin/containerd",
+      "usr/bin/ctr",
+      "usr/bin/runc"
+    ],
+    "lib": [
+      "lib/docker"
+    ]
+  },
+  "syslog-config": {
+    "patterndb-relpath": "conf/syslog/dockerd.syslog-ng.conf",
+    "logrotate-relpath": "conf/syslog/dockerd.logrotate",
+    "patterninc": [
+      {
+        "conf-relpath": "conf/syslog/not2msg",
+        "target-dir": "not2msg"
+      },
+      {
+        "conf-relpath": "conf/syslog/not2kern",
+        "target-dir": "not2kern"
+      }
+    ]
+  }
+}

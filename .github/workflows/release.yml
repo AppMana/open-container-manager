@@ -1,0 +1,26 @@
+name: release
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: build
+        run: |
+          . ./versions.env
+          test "${GITHUB_REF_NAME}" = "v${DOCKER_VERSION}-${PACKAGE_REVISION}"
+          tests/shellcheck.sh
+          ./build.sh
+          tests/swarm-test.sh
+      - name: publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          . ./versions.env
+          gh release create "$GITHUB_REF_NAME" dist/*.spk dist/SHA256SUMS \
+            --title "Open Container Manager $GITHUB_REF_NAME" \
+            --notes "Docker Engine ${DOCKER_VERSION}, Docker Compose ${COMPOSE_VERSION}, Buildx ${BUILDX_VERSION}."

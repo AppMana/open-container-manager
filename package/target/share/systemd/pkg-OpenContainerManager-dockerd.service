@@ -1,0 +1,39 @@
+[Unit]
+Description=Docker Engine (OpenContainerManager)
+Documentation=https://docs.docker.com
+# Package Center starts and stops the package through pkgctl-OpenContainerManager.
+PartOf=pkgctl-OpenContainerManager.service
+Before=pkgctl-OpenContainerManager.service
+# The package and the data root live on DSM volumes, absent early in boot.
+Requires=pkg-volume.target
+After=pkg-volume.target network-online.target
+Wants=network-online.target
+
+[Service]
+Type=notify
+Environment=PATH=/var/packages/OpenContainerManager/target/usr/bin:/usr/syno/sbin:/usr/syno/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+EnvironmentFile=-/run/opencontainermanager/dockerd.env
+ExecStartPre=/var/packages/OpenContainerManager/target/bin/ocm prestart
+ExecStart=/var/packages/OpenContainerManager/target/usr/bin/dockerd --config-file /var/packages/OpenContainerManager/etc/daemon.json
+ExecReload=/bin/kill -s HUP $MAINPID
+# DSM keeps the journal in RAM and does not forward it; syslog-ng writes
+# these lines to /var/packages/OpenContainerManager/var/log/dockerd.log.
+StandardOutput=syslog
+StandardError=inherit
+SyslogIdentifier=dockerd
+LimitNOFILE=1048576
+LimitNPROC=infinity
+LimitCORE=infinity
+Delegate=yes
+# dockerd stops its containers and its containerd itself on shutdown.
+KillMode=process
+OOMScoreAdjust=-500
+Restart=always
+RestartSec=2
+StartLimitBurst=3
+StartLimitInterval=60s
+TimeoutStartSec=10min
+TimeoutStopSec=5min
+
+[Install]
+RequiredBy=pkgctl-OpenContainerManager.service

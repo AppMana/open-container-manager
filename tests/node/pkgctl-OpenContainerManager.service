@@ -1,0 +1,14 @@
+# Stand-in for the unit Package Center generates on DSM 7.2.
+[Unit]
+Description=OpenContainerManager's service unit
+Requires=pkg-volume.target
+After=network-online.target pkg-volume.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+User=sc-opencontainermanager
+Environment=SYNOPKG_PKGNAME=OpenContainerManager
+Environment=SYNOPKG_PKGVAR=/var/packages/OpenContainerManager/var
+ExecStart=/var/packages/OpenContainerManager/scripts/start-stop-status start
+ExecStop=/var/packages/OpenContainerManager/scripts/start-stop-status stop

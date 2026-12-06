@@ -1,0 +1,47 @@
+#!/bin/sh
+# Package Center hooks run as the package user. dockerd itself runs as root
+# in pkg-OpenContainerManager-dockerd.service, which "ocm register" installs:
+# it is RequiredBy and PartOf pkgctl-OpenContainerManager.service, so systemd
+# starts it before this hook and stops it with the package.
+UNIT=pkg-OpenContainerManager-dockerd.service
+REGISTER="sudo /var/packages/OpenContainerManager/target/bin/ocm register"
+
+# The package user may not reach systemd over D-Bus; dockerd's pid file is
+# world-readable.
+dockerd_running() {
+    pid=$(cat /var/run/docker.pid 2>/dev/null) || return 1
+    [ -n "$pid" ] && [ "$(cat "/proc/$pid/comm" 2>/dev/null)" = dockerd ]
+}
+
+message() {
+    echo "$1"
+    [ -n "${SYNOPKG_TEMP_LOGFILE:-}" ] && echo "$1" >> "$SYNOPKG_TEMP_LOGFILE"
+}
+
+case "$1" in
+    start)
+        if [ ! -f "/etc/systemd/system/$UNIT" ]; then
+            message "The Docker Engine service is not registered yet. As an administrator, run over SSH: $REGISTER"
+            exit 1
+        fi
+        if ! dockerd_running; then
+            message "$UNIT did not start; see /var/packages/OpenContainerManager/var/log/dockerd.log"
+            exit 1
+        fi
+        exit 0
+        ;;
+    stop)
+        exit 0
+        ;;
+    status)
+        dockerd_running && exit 0
+        exit 3
+        ;;
+    log)
+        echo /var/packages/OpenContainerManager/var/log/dockerd.log
+        exit 0
+        ;;
+    *)
+        exit 1
+        ;;
+esac

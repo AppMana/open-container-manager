@@ -1,0 +1,10 @@
+/var/packages/OpenContainerManager/var/log/dockerd.log {
+	size 10M
+	rotate 5
+	missingok
+	compress
+	sharedscripts
+	postrotate
+		/usr/bin/flock -x /var/run/syslog-ng.lock /usr/syno/bin/synosystemctl reload syslog-ng || true
+	endscript
+}
