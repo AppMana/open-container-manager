@@ -1,0 +1,20 @@
+{
+  "description": "Synology Container Manager db log driver: per-container SQLite FTS4 log.db",
+  "documentation": "https://github.com/AppMana/open-container-manager",
+  "entrypoint": ["/dblog"],
+  "interface": {
+    "types": ["docker.logdriver/1.0"],
+    "socket": "db.sock"
+  },
+  "network": {
+    "type": "none"
+  },
+  "mounts": [
+    {
+      "source": "@CONTAINERS_DIR@",
+      "destination": "/containers",
+      "type": "bind",
+      "options": ["rbind", "rw"]
+    }
+  ]
+}

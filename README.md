@@ -15,6 +15,89 @@ Docker Swarm and Compose work on a Synology NAS.
 `versions.env` pins every artifact with the SHA-256 that upstream publishes
 for it. Packages are built for x86_64 and aarch64 (DSM 7.2 platforms).
 
+There are two ways to run it:
+
+- **Container Manager with the upstream engine** (recommended): keep
+  Synology's genuine, signed Container Manager, web interface included, and
+  run it on the engine above. See
+  [Container Manager with the upstream engine](#container-manager-with-the-upstream-engine).
+- **The `OpenContainerManager` package**: a standalone package that replaces
+  Container Manager, without its web interface. Described in the rest of
+  this README.
+
+## Container Manager with the upstream engine
+
+`container-manager/build.sh` builds a kit, `container-manager-upstream-<version>-<arch>.tar.gz`,
+attached to each release. It holds the binaries above, a `db` log driver
+plugin and the scripts that put them under an installed Container Manager.
+It contains nothing of Synology's. Container Manager itself cannot be
+rebuilt: DSM installs a package that runs as root only when Synology has
+signed it.
+
+```sh
+tar -xzf container-manager-upstream-29.10.1-2-x86_64.tar.gz
+sudo sh container-manager-upstream-29.10.1-2-x86_64/install.sh
+```
+
+- **Where it goes.** The kit is copied next to the package, to
+  `<volume>/@appstore/ContainerManager-upstream`. A systemd drop-in,
+  `/etc/systemd/system/pkg-ContainerManager-dockerd.service.d/upstream-engine.conf`,
+  makes Container Manager's dockerd unit run the kit's `dockerd`. The
+  package's own engine binaries become hard links to the kit's, so the web
+  interface, Compose projects, `/usr/local/bin/docker` and Synology's tools
+  all use the same engine. Synology's originals are kept in the kit's
+  `synology-bin`.
+- **Logs.** Container Manager's web interface reads container logs straight
+  from `<data-root>/containers/<id>/log.db`, a SQLite FTS4 database that
+  Synology's own dockerd writes with its `db` log driver. Upstream Docker has
+  no such driver, so the kit ships one as a managed plugin named `db`
+  (`container-manager/dblog`): it writes the same database, schema and
+  timestamps, and serves `docker logs` and `docker service logs` from it.
+  Logs written by Synology's engine and by the plugin share one file. On the
+  first start, before the plugin exists, dockerd runs on the `local` driver,
+  installs the plugin and restarts itself on `db`.
+- **Swarm.** Around every daemon restart Container Manager stops and starts
+  containers one by one through its web API, Swarm tasks included: at stop
+  Swarm starts replacements that dockerd then kills, and at start terminal
+  tasks come back next to their replacements. `install.sh` adds a guard to
+  `start-stop-status` that leaves Swarm tasks to Swarm (the original is kept
+  as `start-stop-status.synology` in the kit), and dockerd's start hook drops
+  Swarm tasks from the list Container Manager replays.
+- **`dockerd.json`.** At every start `start-stop-status` runs Synology's
+  closed `tool/updater postinst updatedockerdconf`, which rewrites
+  `dockerd.json` for Synology's engine: on ext4 it writes the `aufs` storage
+  driver, which upstream Docker removed. `install.sh` disables that call in
+  `start-stop-status`. If `aufs` is configured anyway, the start hook runs
+  dockerd on the driver whose data exists (`vfs`, or `overlay2`).
+- **What else the start hook does** (`cmup prestart`): loads the
+  `docker-default` AppArmor profile from a file (DSM's `apparmor_parser`
+  crashes reading it from stdin), sets `DOCKER_INSECURE_NO_IPTABLES_RAW` on
+  kernels without `iptable_raw`, sets `DOCKER_MIN_API_VERSION=1.24` for the
+  web interface's older API calls, and writes the runtime configuration
+  `/run/containermanager/dockerd.json` from Container Manager's
+  `dockerd.json`: absolute `data-root`, no external `containerd` socket, and
+  a 120 s `shutdown-timeout` unless one is set.
+- **Container Manager updates.** An update replaces the package's files. The
+  drop-in stays, so dockerd keeps running the kit's engine and never an
+  older one on newer data. Run `sudo sh <volume>/@appstore/ContainerManager-upstream/install.sh`
+  afterwards to link the binaries and guard `start-stop-status` again.
+- **Installing Container Manager onto existing data.** When Container Manager
+  is not installed yet but the data root was last used by a newer engine
+  (for example after the `OpenContainerManager` package), stage the kit
+  first, so that Container Manager's first start already runs it:
+  `sudo sh install.sh stage /volume1`, then install Container Manager from
+  Package Center, then run `sudo sh <volume>/@appstore/ContainerManager-upstream/install.sh`.
+- **Removing it.** `sudo sh <volume>/@appstore/ContainerManager-upstream/install.sh uninstall`
+  removes the drop-in and puts Synology's binaries back. Synology's engine
+  is older than the data it then reads; the `db` logs stay readable.
+
+Tested by hand in an XPEnology DSM 7.2.2 VM (kernel 4.4, btrfs volume) with
+Container Manager 24.0.2-1543: the web interface's container, log, image,
+network and project calls, Compose and Buildx, a reboot, stage and install
+onto existing data, uninstall and reinstall, and Swarm services across
+package stops and starts. Installed on a DS1821+ with DSM 7.4.1 Update 2,
+Container Manager 24.0.2-1707 and an ext4 volume, with 22 Swarm services.
+
 ## Relationship to Synology's package
 
 The package is named `OpenContainerManager` and declares

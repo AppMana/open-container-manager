@@ -1,0 +1,168 @@
+#!/bin/sh
+# Container Manager with the upstream Docker Engine: the steps Synology's
+# own dockerd used to take care of.
+#
+#   cmup prestart   ExecStartPre of pkg-ContainerManager-dockerd
+#   cmup poststart  ExecStartPost of pkg-ContainerManager-dockerd
+set -eu
+
+PKG=ContainerManager
+KIT=$(dirname "$(readlink -f "$0")")
+ETC=/var/packages/$PKG/etc
+CONFIG=$ETC/dockerd.json
+RUN_DIR=/run/containermanager
+RUNTIME_CONFIG=$RUN_DIR/dockerd.json
+ENV_FILE=$RUN_DIR/dockerd.env
+FALLBACK=$RUN_DIR/db-plugin-missing
+PLUGIN_SRC=$KIT/dblog
+PLUGIN_STAMP=$ETC/dblog.sha256
+UNIT=pkg-ContainerManager-dockerd
+PATH=$KIT/bin:/usr/syno/bin:/usr/syno/sbin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+export PATH
+
+die() {
+    echo "cmup: $*" >&2
+    exit 1
+}
+
+data_root() {
+    root=$(jq -r '.["data-root"] // "/var/packages/ContainerManager/var/docker"' "$CONFIG")
+    readlink -f "$root" || echo "$root"
+}
+
+plugin_installed() {
+    grep -ls '"Name":"db:latest"' "$1"/plugins/*/config.json >/dev/null 2>&1
+}
+
+# With AppArmor enabled, dockerd loads its docker-default profile by piping
+# it to apparmor_parser, which crashes on DSM's parser (2.9) reading stdin.
+# Loading the identical profile from a file first makes dockerd find it loaded.
+load_apparmor() {
+    [ -d /sys/kernel/security/apparmor ] || return 0
+    [ "$(cat /sys/module/apparmor/parameters/enabled 2>/dev/null)" = Y ] || return 0
+    command -v apparmor_parser >/dev/null 2>&1 || return 0
+    apparmor_parser -Kr "$KIT/apparmor/docker-default" \
+        || die "could not load the docker-default AppArmor profile"
+}
+
+cmd_prestart() {
+    [ -f "$CONFIG" ] || die "missing $CONFIG"
+    root=$(data_root)
+    mkdir -p "$RUN_DIR" "$root"
+    load_apparmor
+
+    : > "$ENV_FILE.tmp"
+    # DSM kernels ship no iptable_raw. Docker 28+ uses the raw table only to
+    # drop direct access to container addresses from outside the host.
+    if ! iptables -t raw -S >/dev/null 2>&1; then
+        echo "DOCKER_INSECURE_NO_IPTABLES_RAW=1" >> "$ENV_FILE.tmp"
+    fi
+    # Synology's web API still speaks Docker API versions below 1.44.
+    echo "DOCKER_MIN_API_VERSION=1.24" >> "$ENV_FILE.tmp"
+    mv "$ENV_FILE.tmp" "$ENV_FILE"
+
+    # Container Manager's updater writes "aufs" for ext4 volumes; upstream
+    # Docker has no aufs. Keep the driver whose data is there: vfs, or
+    # overlay2 where the kernel has overlayfs and nothing else exists yet.
+    storage_filter='.'
+    if [ "$(jq -r '.["storage-driver"] // ""' "$CONFIG")" = aufs ]; then
+        if [ ! -d "$root/vfs" ] && [ -d "$root/overlay2" ] || { [ ! -d "$root/vfs" ] && grep -qw overlay /proc/filesystems; }; then
+            storage_filter='.["storage-driver"] = "overlay2"'
+        else
+            storage_filter='.["storage-driver"] = "vfs"'
+        fi
+    fi
+
+    # The db log driver is a managed plugin, which dockerd can only use once
+    # it is installed. Until then (first start) containers log to "local";
+    # poststart installs the plugin and restarts dockerd on "db".
+    driver_filter='.'
+    rm -f "$FALLBACK"
+    if [ "$(jq -r '.["log-driver"] // ""' "$CONFIG")" = db ] && ! plugin_installed "$root"; then
+        driver_filter='.["log-driver"] = "local"'
+        : > "$FALLBACK"
+    fi
+    # dockerd runs its own containerd, whose state lives under the data root.
+    # Its default 15 s shutdown-timeout cuts short longer stop grace periods.
+    jq ".[\"shutdown-timeout\"] //= 120 | del(.containerd) | .[\"data-root\"] = \"$root\" | $storage_filter | $driver_filter" "$CONFIG" > "$RUNTIME_CONFIG.tmp"
+    mv "$RUNTIME_CONFIG.tmp" "$RUNTIME_CONFIG"
+    dockerd --validate --config-file "$RUNTIME_CONFIG" >/dev/null
+
+    # Container Manager sets this too; the DSM firewall may leave FORWARD at DROP.
+    iptables -P FORWARD ACCEPT 2>/dev/null || true
+}
+
+wait_docker() {
+    i=0
+    while [ $i -lt 120 ]; do
+        docker version >/dev/null 2>&1 && return 0
+        sleep 1
+        i=$((i + 1))
+    done
+    die "dockerd did not come back"
+}
+
+install_plugin() {
+    root=$1
+    want=$(sha256sum "$PLUGIN_SRC/rootfs/dblog" | cut -d' ' -f1)
+    if docker plugin inspect db >/dev/null 2>&1; then
+        [ "$(cat "$PLUGIN_STAMP" 2>/dev/null)" = "$want" ] && {
+            docker plugin enable db >/dev/null 2>&1 || true
+            return 0
+        }
+        echo "cmup: replacing the db log plugin" >&2
+        docker plugin disable -f db >/dev/null 2>&1 || true
+        docker plugin rm -f db >/dev/null
+    fi
+    work=$(mktemp -d "$root/tmp/dblog.XXXXXX" 2>/dev/null || mktemp -d)
+    cp -a "$PLUGIN_SRC/rootfs" "$work/rootfs"
+    sed "s|@CONTAINERS_DIR@|$root/containers|" "$PLUGIN_SRC/config.json" > "$work/config.json"
+    docker plugin create db "$work" >/dev/null
+    rm -rf "$work"
+    docker plugin enable db >/dev/null
+    echo "$want" > "$PLUGIN_STAMP"
+    echo "cmup: db log plugin installed" >&2
+}
+
+# At stop, Container Manager records every running or restart=always
+# container in LastRunningContainer; once dockerd is up again, its
+# start-stop-status starts each one through its web API. For Swarm tasks
+# that brings back terminal tasks next to the replacements Swarm already
+# started. Swarm alone manages its tasks, so they leave the list here,
+# before start-stop-status reads it.
+drop_swarm_tasks() {
+    list=$ETC/LastRunningContainer
+    [ -s "$list" ] || return 0
+    keep=
+    for c in $(cat "$list"); do
+        svc=$(docker inspect --type container --format '{{index .Config.Labels "com.docker.swarm.service.id"}}' "$c" 2>/dev/null) || continue
+        if [ -n "$svc" ] && [ "$svc" != "<no value>" ]; then
+            echo "cmup: $c is a Swarm task; Swarm restarts it" >&2
+            continue
+        fi
+        keep="$keep${keep:+ }$c"
+    done
+    echo "$keep" > "$list.tmp"
+    mv "$list.tmp" "$list"
+}
+
+cmd_poststart() {
+    root=$(data_root)
+    wait_docker
+    drop_swarm_tasks
+    install_plugin "$root"
+    # Container Manager links docker-compose here at start; Buildx joins it.
+    mkdir -p /usr/local/lib/docker/cli-plugins
+    ln -sfn "$KIT/bin/docker-buildx" /usr/local/lib/docker/cli-plugins/docker-buildx
+    if [ -f "$FALLBACK" ]; then
+        # Queued: it runs once this start has finished.
+        echo "cmup: restarting dockerd on the db log driver" >&2
+        systemctl --no-block restart "$UNIT"
+    fi
+}
+
+case "${1:-}" in
+    prestart) cmd_prestart ;;
+    poststart) cmd_poststart ;;
+    *) die "usage: cmup prestart|poststart" ;;
+esac
