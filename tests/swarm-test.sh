@@ -1,4 +1,6 @@
 #!/bin/sh
+# Commands in single quotes run inside the test nodes.
+# shellcheck disable=SC2016
 # End-to-end test of a built SPK on two DSM-shaped systemd hosts (privileged
 # containers): install as DSM lays it out, migrate a Container Manager
 # config that uses the db log driver, register, start through the pkgctl
@@ -122,7 +124,6 @@ ip2=$(docker inspect -f "{{(index .NetworkSettings.Networks \"$NET\").IPAddress}
 on ocm-node1 docker swarm init --advertise-addr "$ip1" >/dev/null
 token=$(on ocm-node1 docker swarm join-token -q worker)
 on ocm-node2 docker swarm join --token "$token" "$ip1:2377" >/dev/null
-# shellcheck disable=SC2016
 wait_for "two ready nodes" 60 sh_on ocm-node1 '[ "$(docker node ls --format "{{.Status}}" | grep -c Ready)" = 2 ]'
 pass "two-node Swarm formed"
 
