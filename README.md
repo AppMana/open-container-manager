@@ -71,11 +71,28 @@ Before every start, `ocm prestart` (run by the unit as root):
 - sets `DOCKER_INSECURE_NO_IPTABLES_RAW=1` when the kernel has no iptables
   `raw` table (DSM kernels do not ship `iptable_raw`; Docker 28+ uses it only
   to drop packets addressed directly to container IPs from other hosts);
+- loads Docker's `docker-default` AppArmor profile when AppArmor is enabled
+  (see below);
 - sets the iptables `FORWARD` policy to `ACCEPT`, as Container Manager does;
 - migrates containers off the `db` log driver.
 
 `daemon.json` sets `ip-forward-no-drop`, so dockerd does not change the
 `FORWARD` policy either.
+
+## AppArmor
+
+DSM boots with AppArmor enabled. dockerd then confines containers with its
+`docker-default` profile and loads that profile by piping it to
+`apparmor_parser`. DSM's parser (2.9) crashes when it reads a profile from
+standard input, so every container start fails with "AppArmor enabled on
+system but the docker-default profile could not be loaded". (Container
+Manager's own dockerd uses a profile Synology ships precompiled instead.)
+
+The package carries the exact profile dockerd generates on DSM, rendered by
+`tools/render-apparmor-profile.sh` from the `moby/profiles` code vendored in
+the bundled Docker release, and `ocm prestart` loads it from the file. dockerd
+finds it loaded and uses it unchanged. CI fails if the committed profile
+differs from what the pinned release renders.
 
 ## Logging
 
@@ -219,7 +236,9 @@ To move to newer upstream releases:
 DOCKER_VERSION=29.10.1 ./update-versions.sh     # a specific Engine version
 ```
 
-It rewrites `versions.env` with the SHA-256 files upstream publishes. The
+It rewrites `versions.env` with the SHA-256 files upstream publishes and
+re-renders the AppArmor profile for the new Engine (this step needs Go 1.22
+or later). The
 package version is `<Docker version>-<revision>`; the revision restarts at 1
 for a new Engine and goes up when only the plugins change. Bump
 `PACKAGE_REVISION` by hand for a packaging-only change. A weekly workflow

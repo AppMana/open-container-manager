@@ -95,3 +95,4 @@ PACKAGE_REVISION=$PACKAGE_REVISION
 EOF
 mv versions.env.tmp versions.env
 cat versions.env
+tools/render-apparmor-profile.sh

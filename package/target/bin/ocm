@@ -199,6 +199,17 @@ load_modules() {
     fi
 }
 
+# With AppArmor enabled, dockerd loads its docker-default profile by piping
+# it to apparmor_parser, which crashes on DSM's parser (2.9) reading stdin.
+# Loading the identical profile from a file first makes dockerd find it loaded.
+load_apparmor() {
+    [ -d /sys/kernel/security/apparmor ] || return 0
+    [ "$(cat /sys/module/apparmor/parameters/enabled 2>/dev/null)" = Y ] || return 0
+    command -v apparmor_parser >/dev/null 2>&1 || return 0
+    apparmor_parser -Kr "$TARGET/share/apparmor/docker-default" \
+        || die "could not load the docker-default AppArmor profile"
+}
+
 # Upstream dockerd has no "db" log driver; a container that still names it
 # would fail to start. Point those containers at the configured driver.
 cmd_migrate_logs() {
@@ -235,6 +246,7 @@ cmd_prestart() {
         chmod 710 "$data_root"
     fi
     load_modules
+    load_apparmor
     mkdir -p "$RUN_DIR"
     : > "$ENV_FILE.tmp"
     # DSM kernels ship no iptable_raw. Docker 28+ uses the raw table only to

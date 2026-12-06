@@ -1,0 +1,9 @@
+package apparmor
+
+import "io"
+
+// Render generates the profile as dockerd does on a host without /etc/apparmor.d.
+func Render(name string, out io.Writer) error {
+	p := profileData{name: name, daemonProfile: "unconfined"}
+	return generate(&p, out, func(string) bool { return false })
+}

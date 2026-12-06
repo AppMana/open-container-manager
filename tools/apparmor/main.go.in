@@ -1,0 +1,13 @@
+package main
+
+import (
+	"os"
+
+	"render/apparmor"
+)
+
+func main() {
+	if err := apparmor.Render("docker-default", os.Stdout); err != nil {
+		panic(err)
+	}
+}
